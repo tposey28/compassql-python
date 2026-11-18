@@ -28,3 +28,6 @@ htmlcov/
 /.idea/
 AGENTS.md
 
+.ai/
+.gemini/
+.claude/
