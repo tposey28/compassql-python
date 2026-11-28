@@ -1,182 +1,109 @@
-# CompassQL
+# compassql-python
 
-CompassQL is a visualization query language that powers chart specifications and recommendations in [Voyager 2](https://github.com/vega/voyager2).
+A Python port of [CompassQL](https://github.com/vega/compassql), the visualization recommendation engine behind [Voyager 2](https://github.com/vega/voyager2), originally written in TypeScript by the [University of Washington Interactive Data Lab](https://idl.cs.washington.edu/).
 
-As described in our [vision paper](https://idl.cs.washington.edu/papers/compassql) and [Voyager 2](https://idl.cs.washington.edu/papers/voyager2) paper, a CompassQL query is a JSON object that contains the following components:
+Given a table of data and a partial chart specification that may contain wildcards (for example, "pick the best mark for these two fields"), CompassQL enumerates the valid Vega-Lite charts, groups them, and ranks them by perceptual effectiveness. This port brings that engine to Python, working directly on pandas DataFrames, so it can be used server-side and in notebooks without a JavaScript runtime.
 
-- **Specification** (`spec`) for describing a collection of queried visualizations. This `spec`'s syntax follows a structure similar to [Vega-Lite](https://vega.github.io/vega-lite)'s single view specification. However, `spec` in CompassQL can have _enumeration specifiers_ (or _wildcards_) describing properties that can be enumerated.<sup>1</sup>
+It was written by Julian Posey (Johns Hopkins University, Department of Applied Mathematics and Statistics) for a NIST-supported tool that recommends charts for tabular datasets in the [NIST Public Data Repository](https://data.nist.gov/). The port was developed with AI-assisted tooling (Claude Code), and its behavior is checked against the upstream test suite.
 
-- **Grouping/Nesting** method names (`groupBy` and `nest`) for grouping queried visualizations into groups or hierarchical groups.
+**Status:** the full pipeline (normalize → generate → nest → rank) is ported, targeting Vega-Lite v5. The test suite is ported from the upstream `test/*.test.ts` files. The port aims for behavioral parity with upstream; where upstream behavior looks surprising, the port keeps it (see [Parity notes](#parity-notes)).
 
-- **Ranking** method names (`orderBy` and `chooseBy`) for ordering queried visualizations or choose a top visualization from the collection.
-
-- **Config** (`config`) for customizing query parameters.
-
-Internally, CompassQL engine contains a collection of constraints for enumerating a set of candidate visualizations based on the input specification, and methods for grouping and ranking visualization.
-
-For example, the following CompassQL query has one wildcard for the `mark` property. The system will automatically generate different marks and choose the top visual encodings based on the effectiveness score.
-
-```
-{
-  "spec": {
-    "data": {"url": "data/cars.json"},
-    "mark": "?",
-    "encodings": [
-      {
-        "channel": "x",
-        "aggregate": "mean",
-        "field": "Horsepower",
-        "type": "quantitative"
-      },{
-        "channel": "y",
-        "field": "Cylinders",
-        "type": "ordinal"
-      }
-    ]
-  },
-  "chooseBy": "effectiveness"
-}
-```
-
-The [`examples/specs`](https://github.com/vega/compassql/tree/master/examples/specs) directory contains a number of example CompassQL queries.
-
-To understand more about the structure of a CompassQL Query, look at [the `Query` interface declaration](https://github.com/vega/compassql/blob/master/src/query/query.ts).
-
-- A query's `spec` property implements `SpecQuery` interface, which follows the same structure as [Vega-Lite](https://github.com/vega/vega-lite)'s `UnitSpec` (single view specification) but most of `SpecQuery`'s properties have `-Query` suffixes to hint that its instance is a query that can contain wildcards to describe a collection of specifications.
-- Since multiple encoding channels can be a wildcard, the `encoding` object in Vega-Lite is flatten as `encodings` which is an array of Encoding in CompassQL's `spec`.
-
-## Usage
-
-Given a row-based array of data object, here are the steps to use CompassQL:
-
-1. Specify a query config (or use an empty object to use the default configs)
-
-```js
-var opt = {}; // Use all default query configs
-```
-
-For all query configuration properties, see [`src/config.ts`](https://github.com/vega/compassql/blob/master/src/config.ts).
-
-2. Build a data schema.
-
-```js
-var schema = cql.schema.build(data);
-```
-
-The `data` property is a row-based array of data objects where each object represents a row in the data table (e.g., `[{"a": 1, "b":2}, {"a": 2, "b": 3}]`).
-
-You can reuse the same schema for querying the same dataset multiple times.
-
-3. Specify a query. For example, this is a query for automatically selecting a mark:
-
-```js
-var query = {
-  spec: {
-    data: { url: "node_modules/vega-datasets/data/cars.json" },
-    mark: "?",
-    encodings: [
-      {
-        channel: "x",
-        aggregate: "mean",
-        field: "Horsepower",
-        type: "quantitative",
-      },
-      {
-        channel: "y",
-        field: "Cylinders",
-        type: "ordinal",
-      },
-    ],
-  },
-  chooseBy: "effectiveness",
-};
-```
-
-4. Execute a CompassQL `query`.
-
-```js
-var output = cql.recommend(query, schema);
-var result = output.result; // recommendation result
-```
-
-The `result` object is an instance of [`SpecQueryModelGroup` (`ResultGroup<SpecQueryModel>`)](https://github.com/vega/compassql/blob/master/src/resultgroup.ts), which is a root of the output ordered tree. Its `items` property can be either an array of `SpecQueryModel` or an array of `SpecQueryModelGroup` (for hierarchical groupings).
-
-The `SpecQueryModel` is an class instance of a `SpecQuery` with helper methods. Note that, in the result, all of spec query models are completely enumerated and there would be no wildcard left.
-
-5. Convert instances of `SpecQueryModel` in the tree, using `SpecQueryModel`'s `toSpec()` class method and the `mapLeaves` method.
-
-```js
-var vlTree = cql.result.mapLeaves(result, function (item) {
-  return item.toSpec();
-});
-```
-
-6. Now you can use the result. In this case, the tree has only 2 levels (the root and leaves). We can just get the top visualization by accessing the 0-th item.
-
-For a full source code, please see [`index.html`](https://github.com/vega/compassql/blob/master/index.html).
-
-```js
-var topVlSpec = vlTree.items[0];
-```
-
-# Note for Developers
-
-- The root file of our project is `src/cql.ts`, which defines the top-level namespace `cql` for the compiled files. Other files under `src/` reflect namespace structure. All methods for `cql.xxx` will be in either `src/xxx.ts` or `src/xxx/xxx.ts`. For example, `cql.util.*` methods are in `src/util.ts`, `cql.query` is in `src/query/query.ts`.
-
-- TODO: constraints
-  - List in Vy2 paper supplement..
-
-## Development Instructions
-
-You can install dependencies with:
+## Install
 
 ```sh
-yarn install
+pip install git+https://github.com/tposey28/compassql-python.git
 ```
 
-You can use the following npm commands such as
+For development:
 
-```
-npm run build
-npm run lint
-npm run test
-npm run cover       // see test coverage  (see coverage/lcov-report/index.html)
-npm run watch       // watcher that build, lint, and test
-npm run test-debug  // useful for debugging unit-test with vscode
-npm run clean       // useful for wiping out js files that's created from other branch
+```sh
+git clone https://github.com/tposey28/compassql-python.git
+cd compassql-python
+pip install -e ".[dev]"
+make test
 ```
 
-(See package.json for Full list of commands.)
+Requires Python 3.10+ and pandas 2.x.
 
-To play with latest CompassQL in the vega-editor, use branch [`cql-vl3` in kanitw's fork](http://github.com/kanitw/vega-editor/), which has been updated to use Vega-Lite 3, Vega 5, and CompassQL ^0.21.1. (For CompassQL 0.7 or older, use branch [`compassql`](https://github.com/vega/vega-editor/tree/compassql), which uses Vega-Lite 1.x).
+## Quick start
 
-Make sure to link CompassQL to the editor
+```python
+import pandas as pd
+from compassql import Query, Schema, recommend
+from compassql.result import get_top_result_tree_item
 
+df = pd.DataFrame({
+    "Horsepower": [130.0, 165.0, 150.0, 140.0, 198.0, 220.0, 95.0, 97.0],
+    "Origin": ["USA", "USA", "USA", "Japan", "USA", "USA", "Europe", "Japan"],
+})
+schema = Schema.build_from_data(df)
+
+query = Query.from_dict({
+    "spec": {
+        "mark": "?",  # wildcard: let CompassQL choose the mark
+        "encodings": [
+            {"channel": "x", "field": "Horsepower", "type": "quantitative", "aggregate": "mean"},
+            {"channel": "y", "field": "Origin", "type": "nominal"},
+        ],
+    },
+    "chooseBy": "effectiveness",
+})
+
+result = recommend(query, schema)
+best = get_top_result_tree_item(result["result"])
+print(best.get_mark())   # "bar"
+print(best.to_spec())    # a Vega-Lite spec, ready for Altair or vega-embed
 ```
-cd COMPASSQL_DIR
-npm link
 
-cd VEGA_EDITOR_DIR
-npm run vendor -- -l compassql
+`recommend()` returns `{"query": ..., "result": ResultTree}`. The result tree's leaves are fully enumerated `SpecQueryModel`s with no wildcards left. Use `compassql.result.iter_leaves()` to walk every ranked candidate in order, or `compassql.result.map_leaves()` to convert the whole tree (for example, with `to_spec()`).
+
+`Schema.build_from_data()` tries to parse text columns as dates, so a plain text column such as `Origin` may print a pandas `UserWarning` about date parsing. It is harmless: columns that are not dates stay nominal.
+
+Config keys can be given in upstream camelCase (`autoAddCount`) or snake_case (`auto_add_count`); unrecognized keys raise a warning rather than being silently dropped.
+
+## Query format
+
+As described in the CompassQL [vision paper](https://idl.cs.washington.edu/papers/compassql) and the [Voyager 2](https://idl.cs.washington.edu/papers/voyager2) paper, a CompassQL query is a JSON object (a dict in Python) with the following components:
+
+- **Specification** (`spec`) describes a collection of queried visualizations. Its syntax follows [Vega-Lite](https://vega.github.io/vega-lite)'s single-view specification, but properties can be _enumeration specifiers_ (_wildcards_, such as `"?"`) describing values to enumerate.
+- **Grouping/Nesting** (`groupBy` and `nest`) groups the queried visualizations into groups or hierarchical groups.
+- **Ranking** (`orderBy` and `chooseBy`) orders the queried visualizations or chooses the top one from each group.
+- **Config** (`config`) customizes query parameters; see [`src/compassql/config.py`](src/compassql/config.py).
+
+Internally, the engine uses a collection of constraints to enumerate candidate visualizations from the specification, then groups and ranks them.
+
+Two differences from a Vega-Lite spec are worth knowing:
+
+- Most `spec` properties can hold wildcards, so a query describes a set of specifications rather than one.
+- Since several encoding channels can be wildcards, Vega-Lite's `encoding` object is flattened into `encodings`, a list of encodings each with its own `channel`.
+
+The [`examples/specs`](examples/specs) directory holds example queries, and [`src/compassql/query/query.py`](src/compassql/query/query.py) defines the `Query` structure.
+
+## Differences from upstream
+
+- **Language and data:** Python 3.10+ and pandas, instead of TypeScript and row-based JavaScript arrays. Build a schema with `Schema.build_from_data(dataframe)` instead of `cql.schema.build(data)`.
+- **Naming:** functions and config fields use snake_case (`recommend`, `QueryConfig.auto_add_count`, `to_spec()`); the module layout follows upstream `src/` (`cql.xxx` maps to `compassql/xxx.py`).
+- **Vega-Lite version:** Vega-Lite types are generated from the v5 JSON schema in `src/compassql/schemas/` with `make regen-types`. Do not edit `vegalite_types.py` by hand.
+
+## Parity notes
+
+The port keeps upstream behavior even where it looks like a bug, so that rankings match CompassQL:
+
+- `DimensionScorer.get_score()` computes a score and then returns an empty list, as upstream does.
+- The effectiveness scorers are built once at import with the default config, so the `preferred_*_axis` and `preferred_facet` settings in `QueryConfig` do not change scores, matching upstream. Making them take effect would change rankings.
+
+Check upstream [vega/compassql](https://github.com/vega/compassql) before "fixing" anything that looks like a bug.
+
+## Development
+
+```sh
+make install      # pip install -e ".[dev]"
+make test         # pytest tests/ -v --tb=short
+make regen-types  # regenerate Vega-Lite types from the v5 JSON schema
 ```
 
-(You might want to [link your local version of Vega-Lite](https://github.com/vega/vega-editor/tree/compassql#local-testing--debugging) as well.)
+Tests mirror the source tree and are ports of the upstream `*.test.ts` files; `tests/fixture.py` provides the shared schema they are tuned to. The files in `examples/output/` are documentation from one engine version and are not run by the tests.
 
-## Main API
+## License and credit
 
-The main method is `cql.recommend`, which is in `src/recommend.ts`.
-
-## Directory Structure
-
-- `examples` - Example CompassQL queries
-  - `examples/specs` – All JSON files for CompassQL queries
-  - `examples/cql-examples.json` - A json files listing all CompasssQL examples that should be shown in Vega-editor.
-- `src/` - Main source code directory.
-  - `src/cql.ts` is the root file for CompassQL codebase that exports the global `cql` object. Other files under `src/` reflect namespace structure.
-  - All interface for CompassQL syntax should be declared at the top-level of the `src/` folder.
-- `test/` - Code for unit testing. `test`'s structure reflects `src`'s' directory structure. For example, `test/constraint/` test files inside `src/constraint/`.
-- `typings/` - TypeScript typing declaration for dependencies. Some of them are downloaded from the TypeStrong community.
-
-## Pro-Tip
-
-- When you add a new source file to the project, don't forget to add the file to `files` in `tsconfig.json`.
+CompassQL was created by the University of Washington Interactive Data Lab; see the [vision paper](https://idl.cs.washington.edu/papers/compassql) and the [Voyager 2 paper](https://idl.cs.washington.edu/papers/voyager2). This port is distributed under the same BSD 3-Clause license (see [LICENSE](LICENSE)).
